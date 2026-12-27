@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#3d35c9">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Chariot voice cloning</title>
+<link href="https://fonts.googleapis.com/css2?family=Anek+Latin:wght@400;600;800&family=Anek+Devanagari:wght@600&family=Anek+Tamil:wght@600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef1fb;--card:#fff;--ink:#17163b;--mute:#57567a;--brand:#3d35c9;--hot:#ffb627;--line:#c9cdea;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#121130;--card:#1c1b44;--ink:#eeeefc;--mute:#b2b1d6;--brand:#8f89ff;--line:#3a3870;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 'Anek Latin','Anek Devanagari','Anek Tamil',system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:40px 20px}
+h1{font-size:clamp(2.2rem,8vw,3.6rem);line-height:1.05;margin:0 0 14px;font-weight:800}
+h2{font-size:1.25rem;margin:0 0 8px}
+p{color:var(--mute);margin:0 0 14px}
+section{background:var(--card);border-radius:18px;padding:22px;margin-top:20px}
+button,.file{font:600 1rem 'Anek Latin',system-ui,sans-serif;border:2px solid var(--brand);border-radius:99px;padding:11px 20px;background:transparent;color:var(--ink);cursor:pointer;display:inline-block}
+button.main{background:var(--hot);border-color:var(--hot);color:#17163b;width:100%;margin-top:16px}
+button:disabled{opacity:.45;cursor:not-allowed}
+:focus-visible,.file:focus-within{outline:3px solid var(--hot);outline-offset:2px}
+.file input{position:absolute;opacity:0;width:1px}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+canvas{width:100%;height:80px;display:block;margin:14px 0}
+audio{width:100%;margin-top:10px}
+textarea,select{width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:10px}
+label.check{display:flex;gap:10px;margin-top:14px}
+#status,#result{margin:10px 0 0;font-weight:600;color:var(--ink)}
+@media(max-width:700px){
+main{padding:calc(20px + env(safe-area-inset-top)) 14px calc(96px + env(safe-area-inset-bottom))}
+h1{font-size:1.8rem}
+.row>*{flex:1;text-align:center}
+textarea,select{font-size:16px}
+button.main{position:fixed;left:14px;right:14px;width:auto;bottom:calc(12px + env(safe-area-inset-bottom));box-shadow:0 0 0 6px var(--bg)}
+button.main:disabled{opacity:1;filter:grayscale(1)}
+}
+</style>
+</head>
+<body>
+<main>
+<h1>Clone a voice from 30 seconds of speech</h1>
+<p>Record or upload 10 to 60 seconds of someone speaking, with their permission. Then the clone reads anything you type, in Hindi, English, Tamil and every other language Chariot speaks.</p>
+
+<section>
+<h2>Add a voice sample</h2>
+<div class="row">
+<button id="rec">Record</button>
+<label class="file">Upload audio<input id="up" type="file" accept="audio/*"></label>
+</div>
+<canvas id="wave" width="600" height="80" aria-hidden="true"></canvas>
+<div id="status" role="status">No sample yet. Aim for about 30 seconds.</div>
+<audio id="player" controls hidden></audio>
+<p>Type exactly what is said in the sample, and pick its language.</p>
+<textarea id="ref" rows="3" aria-label="Words in the sample"></textarea>
+<select id="reflang" aria-label="Sample language"><option value="en">English</option><option value="hi">Hindi</option><option value="ta">Tamil</option></select>
+<label class="check"><input type="checkbox" id="ok"> <span>This is my voice, or the speaker has given me permission to clone it.</span></label>
+</section>
+
+<section>
+<h2>Type what the clone should say</h2>
+<select id="lang" aria-label="Language"><option value="en">English</option><option value="hi">हिन्दी (Hindi)</option><option value="ta">தமிழ் (Tamil)</option></select>
+<textarea id="text" rows="4" aria-label="Text to speak" placeholder="Type anything here"></textarea>
+<button class="main" id="go" disabled>Clone voice and speak</button>
+<div id="result" role="status"></div>
+<audio id="out" controls hidden></audio>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let sample=null,recorder=null,timer,url,busy=false;
+const ctx=$('wave').getContext('2d');
+
+function draw(peaks){
+  ctx.clearRect(0,0,600,80);
+  ctx.fillStyle=getComputedStyle(document.body).getPropertyValue('--brand');
+  for(let i=0;i<75;i++){const h=Math.max(4,(peaks?peaks[i]:0)*76);ctx.fillRect(i*8,40-h/2,4,h)}
+}
+function ready(){$('go').disabled=busy||!(sample&&$('ok').checked&&$('text').value.trim()&&$('ref').value.trim())}
+$('ok').onchange=$('text').oninput=$('ref').oninput=ready;
+
+async function use(blob){
+  sample=null;ready();$('player').hidden=true;draw();
+  try{
+    const ac=new AudioContext();
+    const buf=await ac.decodeAudioData(await blob.arrayBuffer());
+    ac.close();
+    const secs=buf.duration;
+    if(secs<10||secs>60){$('status').textContent=`That sample is ${secs.toFixed(1)} seconds. Use 10 to 60 seconds.`;return}
+    const d=buf.getChannelData(0),step=Math.floor(d.length/75);
+    const peaks=Array.from({length:75},(_,i)=>{let m=0;for(let j=i*step;j<(i+1)*step;j++)m=Math.max(m,Math.abs(d[j]));return m});
+    draw(peaks);
+    sample=blob;$('ok').checked=false;$('ref').value='';
+    URL.revokeObjectURL(url);url=URL.createObjectURL(blob);
+    $('player').src=url;$('player').hidden=false;
+    $('status').textContent=`Sample ready: ${Math.round(secs)} seconds.`;
+  }catch{$('status').textContent='That file could not be read. Try an MP3 or WAV file.'}
+  ready();
+}
+$('up').onchange=e=>{if(e.target.files[0])use(e.target.files[0]);e.target.value=''};
+
+$('rec').onclick=async()=>{
+  if(recorder){recorder.stop();return}
+  $('rec').disabled=true;
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const chunks=[];let s=0;
+    recorder=new MediaRecorder(stream);
+    recorder.ondataavailable=e=>chunks.push(e.data);
+    recorder.onstop=()=>{clearInterval(timer);stream.getTracks().forEach(t=>t.stop());$('rec').textContent='Record';$('up').disabled=false;const type=recorder.mimeType;recorder=null;use(new Blob(chunks,{type}))};
+    recorder.start();
+    sample=null;ready();$('up').disabled=true;
+    $('rec').textContent='Stop recording';$('status').textContent='Recording: 0 seconds';
+    timer=setInterval(()=>{$('status').textContent=`Recording: ${++s} seconds`;if(s>=59)recorder.stop()},1000);
+  }catch{$('status').textContent='Microphone unavailable. Allow access or upload a file.'}
+  $('rec').disabled=false;
+};
+
+// Connect your Chariot backend here. It should accept the form data and return audio.
+const ENDPOINT='clone';
+$('go').onclick=async()=>{
+  if(!ENDPOINT){$('result').textContent='Demo mode: cloning is not connected yet.';return}
+  const body=new FormData();
+  body.append('sample',sample);body.append('text',$('text').value);body.append('language',$('lang').value);body.append('consent','true');body.append('ref_text',$('ref').value);body.append('ref_lang',$('reflang').value);
+  busy=true;ready();$('result').textContent='Cloning…';$('out').hidden=true;
+  try{
+    const r=await fetch(ENDPOINT,{method:'POST',body});
+    if(!r.ok)throw 0;
+    $('out').src=URL.createObjectURL(await r.blob());$('out').hidden=false;
+    $('result').textContent='Your clip is ready.';
+  }catch{$('result').textContent='Cloning failed. Please try again.'}
+  busy=false;ready();
+};
+draw();
+</script>
+</body>
+</html>
